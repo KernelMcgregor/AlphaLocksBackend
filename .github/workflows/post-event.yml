@@ -9,6 +9,11 @@ on:
     # "close" was Friday 06:00 UTC, a day and a half early.
     - cron: '0 21 * * 6'
   workflow_dispatch: # Allow manual trigger
+    inputs:
+      force:
+        description: 'Run the full chain even if no recent event is missing results (e.g. after a manual backfill)'
+        type: boolean
+        default: false
 
 # The picks job commits picks_log.jsonl back to the repo, so it needs write access.
 permissions:
@@ -64,7 +69,11 @@ jobs:
           )
           db.close()
 
-          if event:
+          if '${{ inputs.force }}' == 'true':
+              print('Forced run')
+              with open('$GITHUB_OUTPUT', 'a') as f:
+                  f.write('event_happened=true\n')
+          elif event:
               print(f'Missing results: {event.name} on {event.date}')
               with open('$GITHUB_OUTPUT', 'a') as f:
                   f.write('event_happened=true\n')
