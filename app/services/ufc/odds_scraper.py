@@ -314,6 +314,10 @@ def run_live_odds_scrape():
     log.info(f"  {len(odds_events)} matchups returned from API")
 
     total_upserted = 0
+    # The API can list one matchup twice (UFC 337's Strickland vs Imavov, Dec 2026). Both
+    # copies match the same fight, and the second add() collides with the first on
+    # (fight_id, bookmaker) at commit, failing the whole scrape. First listing wins.
+    written: set[tuple[int, str]] = set()
     for odds_event in odds_events:
         home = odds_event.get("home_team", "")
         away = odds_event.get("away_team", "")
@@ -331,6 +335,8 @@ def run_live_odds_scrape():
 
             # Store odds from EVERY bookmaker
             for bm in odds_event.get("bookmakers", []):
+                if (fight_id, bm["title"]) in written:
+                    continue
                 h2h = None
                 for market in bm.get("markets", []):
                     if market["key"] == "h2h":
@@ -378,6 +384,7 @@ def run_live_odds_scrape():
                         red_implied_prob=red_prob_clean,
                         blue_implied_prob=blue_prob_clean,
                     ))
+                written.add((fight_id, bm["title"]))
                 total_upserted += 1
 
                 # Append-only history. The upsert above destroys the previous price;
