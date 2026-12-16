@@ -26,7 +26,9 @@ def icons_in(el) -> list[str]:
     """Bonus types among the <img> icons under `el`, in page order (the belt is ignored)."""
     out = []
     for img in el.select("img"):
-        kind = ICONS.get(img.get("src", "").rsplit("/", 1)[-1])
+        # "fight.png", or "fight.e40813a57457.png" with the cache-busting hash since the Nov 2026 rebuild
+        stem = img.get("src", "").rsplit("/", 1)[-1].split(".", 1)[0]
+        kind = ICONS.get(f"{stem}.png")
         if kind and kind not in out:
             out.append(kind)
     return out
@@ -36,7 +38,7 @@ def event_page_bonuses(soup) -> dict[str, list[str]]:
     """{fight ufcstats_id: [bonus types]} for every bout row of an event page."""
     out = {}
     for tr in soup.select("tbody tr.b-fight-details__table-row"):
-        m = _FIGHT_ID.search(tr.get("data-link", ""))
+        m = _FIGHT_ID.search(tr.get("data-link") or tr.get("data-href") or "")
         if m:
             out[m.group(1)] = icons_in(tr)
     return out

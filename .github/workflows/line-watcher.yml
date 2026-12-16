@@ -63,13 +63,17 @@ jobs:
             echo "refresh=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Non-blocking: if ufcstats blocks us the odds steps below must still run. The ESPN
+      # cross-check at the end is what turns the run red.
       - name: Refresh upcoming bookings (ufcstats)
         if: steps.slot.outputs.refresh == 'true'
+        continue-on-error: true
         run: python -m app.services.ufc.scraper --upcoming
 
       # Records every pulled bout in ufc_cancelled_bouts before deleting it.
       - name: Remove (and record) cancelled bouts
         if: steps.slot.outputs.refresh == 'true'
+        continue-on-error: true
         run: python -m app.services.ufc.reconcile_service --apply --no-previews
 
       - name: Record new opening lines (BestFightOdds)
@@ -120,6 +124,13 @@ jobs:
 
       - name: Commit forward logs
         uses: ./.github/actions/commit-picks
+
+      # Last, so a red result never stops the odds or forward-test steps above. Fails the run
+      # when a card in the next three weeks holds fewer bouts than ESPN lists: the alarm for a
+      # ufcstats scrape that "succeeds" without reading anything.
+      - name: Cross-check upcoming cards against ESPN
+        if: steps.slot.outputs.refresh == 'true'
+        run: python -m app.services.ufc.espn_schedule
 
       - name: Close audit-log entry
         if: always() && steps.audit.outputs.id != ''

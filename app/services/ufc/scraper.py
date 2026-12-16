@@ -15,6 +15,7 @@ import logging
 import re
 import time
 from datetime import datetime
+from urllib.parse import urljoin
 
 import httpx
 from bs4 import BeautifulSoup
@@ -27,8 +28,18 @@ from app.services.ufc.fight_bonuses import icons_in as bonus_icons_in, try_sync 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
 
-BASE_URL = "http://ufcstats.com"
+BASE_URL = "https://www.ufcstats.com"
 REQUEST_DELAY = 0.3  # seconds between requests to be polite
+CHALLENGE_MARKER = "Checking your browser"
+POW_MAX_ITERATIONS = 50_000_000
+
+
+class UfcStatsBlocked(RuntimeError):
+    """ufcstats.com answered with its browser challenge and we could not get past it.
+
+    Raised rather than returning None so a blocked night fails the job instead of
+    looking like a night with no new events.
+    """
 
 
 # ---------------------------------------------------------------------------
@@ -36,66 +47,82 @@ REQUEST_DELAY = 0.3  # seconds between requests to be polite
 # ---------------------------------------------------------------------------
 
 def _solve_pow_challenge(html: str) -> dict[str, str] | None:
-    """Solve the SHA-256 proof-of-work challenge ufcstats.com uses."""
-    match = re.search(r'nonce="([^"]+)"', html)
-    target_match = re.search(r"target\.length\)!==target\.length\)", html)
-    if not match:
-        return None
+    """Solve the SHA-256 proof-of-work challenge ufcstats.com uses.
 
-    nonce = match.group(1)
-    # Find target length — count zeros required
-    zeros_match = re.search(r"new Array\((\d+)\+1\)", html)
-    if not zeros_match:
+    Find n such that sha256(f"{nonce}:{n}") starts with the target prefix. The page has
+    stated the target two ways: `target="00"` (since late Nov 2026) and, before that, a
+    zero count in `new Array(N+1)`.
+    """
+    nonce_match = re.search(r'nonce="([^"]+)"', html)
+    if not nonce_match:
         return None
+    nonce = nonce_match.group(1)
 
-    num_zeros = int(zeros_match.group(1))
-    target = "0" * num_zeros
-    n = 0
-    while True:
-        candidate = f"{nonce}:{n}"
-        h = hashlib.sha256(candidate.encode()).hexdigest()
-        if h[:num_zeros] == target:
+    target_match = re.search(r'target="([0-9a-f]*)"', html)
+    if target_match:
+        target = target_match.group(1)
+    else:
+        zeros_match = re.search(r"new Array\((\d+)\+1\)", html)
+        if not zeros_match:
+            return None
+        target = "0" * int(zeros_match.group(1))
+
+    for n in range(POW_MAX_ITERATIONS):
+        if hashlib.sha256(f"{nonce}:{n}".encode()).hexdigest().startswith(target):
             return {"nonce": nonce, "n": str(n)}
-        n += 1
+    return None
 
 
 class Scraper:
-    def __init__(self):
+    def __init__(self, transport: httpx.BaseTransport | None = None):
         self.client = httpx.Client(
             headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"},
             follow_redirects=True,
             timeout=30.0,
+            transport=transport,
         )
-        self._cookies_solved = False
+
+    def _pass_challenge(self, resp: httpx.Response) -> None:
+        solution = _solve_pow_challenge(resp.text)
+        if not solution:
+            raise UfcStatsBlocked(f"Unrecognised ufcstats challenge page at {resp.url}")
+        log.info("Solving ufcstats PoW challenge")
+        # Post to the host that served the challenge so the cookie lands on that domain.
+        self.client.post(
+            str(resp.url.join("/__c")),
+            data=solution,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
 
     def fetch(self, url: str, retries: int = 3) -> BeautifulSoup | None:
+        url = _abs(url)
+        challenged = False
         for attempt in range(retries):
             try:
                 resp = self.client.get(url)
-                # Check for JS challenge
-                if "Checking your browser" in resp.text and not self._cookies_solved:
-                    log.info("Solving PoW challenge...")
-                    solution = _solve_pow_challenge(resp.text)
-                    if solution:
-                        self.client.post(
-                            f"{BASE_URL}/__c",
-                            data=solution,
-                            headers={"Content-Type": "application/x-www-form-urlencoded"},
-                        )
-                        self._cookies_solved = True
-                        resp = self.client.get(url)
-                    else:
-                        log.warning("Could not solve PoW challenge")
-                        return None
+                # The challenge can come back mid-run when the cookie expires, so solve it
+                # whenever it shows up, once per attempt.
+                if CHALLENGE_MARKER in resp.text:
+                    challenged = True
+                    self._pass_challenge(resp)
+                    resp = self.client.get(url)
 
-                if resp.status_code == 200 and "Checking your browser" not in resp.text:
-                    return BeautifulSoup(resp.text, "html.parser")
+                if CHALLENGE_MARKER not in resp.text:
+                    challenged = False
+                    if resp.status_code == 200:
+                        return BeautifulSoup(resp.text, "html.parser")
+                    if resp.status_code == 404:
+                        return None
+                log.warning(f"Attempt {attempt + 1} for {url}: status {resp.status_code}"
+                            f"{' (challenge)' if challenged else ''}")
 
             except httpx.HTTPError as e:
                 log.warning(f"Attempt {attempt + 1} failed for {url}: {e}")
-                if attempt < retries - 1:
-                    time.sleep(2)
+            if attempt < retries - 1:
+                time.sleep(2 * (attempt + 1))
 
+        if challenged:
+            raise UfcStatsBlocked(f"ufcstats challenge not cleared for {url} after {retries} attempts")
         log.error(f"Failed to fetch {url} after {retries} attempts")
         return None
 
@@ -106,6 +133,17 @@ class Scraper:
 # ---------------------------------------------------------------------------
 # Parsing helpers
 # ---------------------------------------------------------------------------
+
+def _abs(link: str) -> str:
+    """Absolute ufcstats URL. Links on the site became relative in the Nov 2026 rebuild."""
+    return urljoin(BASE_URL + "/", link) if link else ""
+
+
+def _row_link(tr) -> str:
+    """The fight link a clickable table row carries: `data-link` before the Nov 2026
+    rebuild, `data-href` (relative) after."""
+    return _abs(tr.get("data-link") or tr.get("data-href") or "")
+
 
 def _extract_id(url: str) -> str:
     """Extract the hex ID from a ufcstats URL."""
@@ -311,17 +349,18 @@ def scrape_all_events(scraper: Scraper, since_date=None) -> list[dict]:
     url = f"{BASE_URL}/statistics/events/completed?page=all"
     log.info("Fetching events list...")
     soup = scraper.fetch(url)
-    if not soup:
-        return []
+    rows = soup.select("tbody tr.b-statistics__table-row") if soup else []
+    # 800+ completed events: an empty list is always a bad page, never a quiet night.
+    if not rows:
+        raise UfcStatsBlocked(f"Completed events list at {url} came back empty")
 
     events = []
-    rows = soup.select("tbody tr.b-statistics__table-row")
     for row in rows:
         link_el = row.select_one("td:nth-child(1) a")
         if not link_el:
             continue
 
-        link = link_el.get("href", "")
+        link = _abs(link_el.get("href", ""))
         if "event-details" not in link and "eventdetails" not in link:
             continue
 
@@ -360,7 +399,7 @@ def scrape_event_fights(scraper: Scraper, event_link: str) -> list[str]:
 
     fight_links = []
     for a in soup.select("tbody tr.b-fight-details__table-row"):
-        link = a.get("data-link", "")
+        link = _row_link(a)
         if "fight-details" in link:
             fight_links.append(link)
 
@@ -406,7 +445,7 @@ def scrape_fighter_fight_links(scraper: Scraper, fighter_link: str) -> list[dict
         return []
 
     for row in table.select("tbody tr.b-fight-details__table-row"):
-        link = row.get("data-link", "")
+        link = _row_link(row)
         if "fight-details" not in link:
             continue
 
@@ -438,7 +477,7 @@ def scrape_fight_details(scraper: Scraper, fight_url: str) -> dict | None:
     # Event info from fight page
     event_link_el = soup.select_one("h2.b-content__title a")
     if event_link_el:
-        result["event_url"] = event_link_el.get("href", "")
+        result["event_url"] = _abs(event_link_el.get("href", ""))
         result["event_name"] = _clean_text(event_link_el.get_text())
         result["event_ufcstats_id"] = _extract_id(result["event_url"])
 
@@ -450,7 +489,7 @@ def scrape_fight_details(scraper: Scraper, fight_url: str) -> dict | None:
     for i, (key, person) in enumerate(zip(["red", "blue"], persons[:2])):
         link_el = person.select_one("h3 a")
         result_el = person.select_one("i")
-        result[f"{key}_url"] = link_el.get("href", "") if link_el else ""
+        result[f"{key}_url"] = _abs(link_el.get("href", "")) if link_el else ""
         result[f"{key}_name"] = _clean_text(link_el.get_text()) if link_el else ""
         result[f"{key}_result"] = _clean_text(result_el.get_text()) if result_el else ""
 
@@ -533,6 +572,10 @@ def scrape_fight_details(scraper: Scraper, fight_url: str) -> dict | None:
         parsed = []
         for row in table.select("tbody tr"):
             cells = row.select("td")
+            # Since the Nov 2026 rebuild each round is preceded by a `<tr><th>Round N</th></tr>`
+            # inside the tbody; counting it as a row shifted every round number.
+            if not cells:
+                continue
             row_data = [{}, {}]
             for cell_idx, field in enumerate(fields):
                 if cell_idx >= len(cells):
@@ -844,15 +887,14 @@ def scrape_upcoming(max_events: int | None = None):
         # Step 1: Get upcoming events listing
         soup = scraper.fetch(f"{BASE_URL}/statistics/events/upcoming?page=all")
         if not soup:
-            log.error("Failed to fetch upcoming events page")
-            return
+            raise UfcStatsBlocked("Failed to fetch the upcoming events page")
 
         events = []
         for row in soup.select("tbody tr.b-statistics__table-row"):
             link_el = row.select_one("a")
             if not link_el:
                 continue
-            link = link_el.get("href", "")
+            link = _abs(link_el.get("href", ""))
             if "event-details" not in link:
                 continue
 
@@ -933,7 +975,8 @@ def run_recent_update() -> list[dict]:
     chain needs to run at all: it is the expensive half of the nightly job and on ~29
     nights in 30 there is nothing new for it to consume. Returns [] on failure too, which
     is the safe direction — a failed scrape should not trigger a recompute over stats it
-    did not manage to write.
+    did not manage to write. The exception is UfcStatsBlocked, which propagates so a
+    blocked site fails the job instead of passing as a quiet night.
     """
     log.info("Starting recent update")
     scraper = Scraper()
@@ -1022,6 +1065,9 @@ def run_recent_update() -> list[dict]:
         log.info("Recent update complete")
         return processed_events
 
+    except UfcStatsBlocked:
+        db.rollback()
+        raise
     except Exception:
         log.exception("Recent update failed")
         db.rollback()
@@ -1252,6 +1298,9 @@ def run_scrape(mode: str = "full"):
         n = compute_all_derived_stats()
         log.info(f"Derived stats updated on {n} fight stat rows")
 
+    except UfcStatsBlocked:
+        db.rollback()
+        raise
     except Exception:
         log.exception("Scrape failed")
         db.rollback()

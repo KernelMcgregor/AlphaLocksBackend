@@ -61,7 +61,7 @@ def scrape_card(scraper: Scraper, ufcstats_id: str) -> list[dict] | None:
 
     bouts = []
     for row in soup.select("tr.b-fight-details__table-row"):
-        link = row.get("data-link", "") or ""
+        link = row.get("data-link") or row.get("data-href") or ""
         m = FIGHT_ID_RE.search(link)
         if not m:
             continue  # header row
