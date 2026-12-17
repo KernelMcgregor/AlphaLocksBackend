@@ -359,13 +359,77 @@ def _fighter(st: State, fid: int) -> pd.Series:
     return st.rows.loc[fid]
 
 
+# ---------------------------------------------------------------------------
+# Pound for pound: both fighters at the bout's weight
+# ---------------------------------------------------------------------------
+# A hypothetical bout is scored as if both fighters were the same weight. The model reads
+# size as it is (weight, height, reach, division moves), and fed a heavyweight against a
+# flyweight it neither knows the gap is decisive nor scores the skills alone, so every
+# corner is put at the bout's division: weight at that division's typical, and frame
+# (height, reach, leg reach) moved there keeping how long or short the fighter is for
+# their own division. Each fighter fights "at home": nobody moves up or down.
+
+#: The frame columns carried across divisions as an offset from the division's median.
+FRAME_COLS = ("height_inches", "reach_inches", "leg_reach_inches")
+#: Fewest fighters a division needs for its medians to stand in for "typical".
+NORM_MIN_N = 20
+
+_norms_for: tuple | None = None
+
+
+def _division_norms(st: State) -> dict[str, dict[str, float]]:
+    """division -> median weight / height / reach / leg reach of the fighters whose last
+    bout was there. From the state's own rows, cached per state build."""
+    global _norms_for
+    if _norms_for and _norms_for[0] is st:
+        return _norms_for[1]
+    rows = st.rows[st.rows["n_ufc_fights"] > 0]
+    cols = [c for c in ("weight_lbs", *FRAME_COLS) if c in rows.columns]
+    out = {}
+    for div, g in rows.groupby("last_division"):
+        if div in DIVISIONS and div != "catchweight" and len(g) >= NORM_MIN_N:
+            out[div] = {c: float(g[c].median()) for c in cols if g[c].notna().sum() >= NORM_MIN_N}
+    _norms_for = (st, out)
+    return out
+
+
+def home_division(st: State, f: pd.Series) -> str | None:
+    """The division a fighter's frame is measured against: their last one, or for a
+    catchweight / unknown last bout the division nearest their listed weight."""
+    norms = _division_norms(st)
+    prev = f.get("last_division")
+    if isinstance(prev, str) and prev in norms:
+        return prev
+    w = f.get("weight_lbs")
+    if w is None or w != w:
+        return None
+    women = is_womens(prev) if isinstance(prev, str) else False
+    near = [d for d in norms if is_womens(d) == women and "weight_lbs" in norms[d]]
+    return min(near, key=lambda d: abs(norms[d]["weight_lbs"] - float(w)), default=None)
+
+
+def _at_weight(st: State, me: pd.Series, v: dict, division: str) -> None:
+    """Move this fighter's size columns to `division` (in place)."""
+    norms = _division_norms(st)
+    bout = norms.get(division)
+    if not bout:  # catchweight: no typical frame to move to, so size stays as it is
+        return
+    home = norms.get(home_division(st, me))
+    if "weight_lbs" in v and "weight_lbs" in bout:
+        v["weight_lbs"] = bout["weight_lbs"]
+    for c in FRAME_COLS:
+        if c in v and v[c] == v[c] and home and c in home and c in bout:
+            v[c] = v[c] - home[c] + bout[c]
+
+
 def _corner_values(st: State, me: pd.Series, opp: pd.Series, division: str) -> dict:
     """This fighter's per-fighter columns, with the opponent- and division-dependent ones
-    recomputed for this bout. Mirrors build_features."""
+    recomputed for this bout, pound for pound (see above). Mirrors build_features."""
     from app.services.ufc.model import DIVISION_ORDER
 
     v = {c: me.get(c, np.nan) for c in st.fighter_cols}
     v = {c: (float(x) if x is not None and x == x else np.nan) for c, x in v.items()}
+    _at_weight(st, me, v, division)
 
     # Opponent
     if "elo_expected" in v:
@@ -378,20 +442,15 @@ def _corner_values(st: State, me: pd.Series, opp: pd.Series, division: str) -> d
     if "bio_is_home" in v:
         v["bio_is_home"] = np.nan
 
-    # Division: relative to the fighter's last bout, as build_features does.
-    prev = me.get("last_division")
-    prev = prev if isinstance(prev, str) else None
-    rank = DIVISION_ORDER.get(division, np.nan)
-    prev_rank = DIVISION_ORDER.get(prev, np.nan) if prev else np.nan
-    delta = rank - prev_rank
+    # Division: pound for pound, each fighter is at home in the bout's division, so
+    # nobody is moving up or down and their run at their division carries on.
     div = {
-        "division_rank": rank,
-        "division_rank_delta": 0.0 if delta != delta else delta,
-        "moved_up": float(delta == delta and delta > 0),
-        "moved_down": float(delta == delta and delta < 0),
-        "changed_division": float(prev is not None and division != prev),
-        # The run of bouts at their last division carries on only if this bout is there too.
-        "fights_in_current_division": float(me.get("div_run", 0.0)) if division == prev else 0.0,
+        "division_rank": DIVISION_ORDER.get(division, np.nan),
+        "division_rank_delta": 0.0,
+        "moved_up": 0.0,
+        "moved_down": 0.0,
+        "changed_division": 0.0,
+        "fights_in_current_division": float(me.get("div_run", 0.0)),
         "is_catchweight": float(division == "catchweight"),
     }
     v.update({k: x for k, x in div.items() if k in v})
@@ -554,25 +613,16 @@ def _num(x):
     return None if x is None or x != x else float(x)
 
 
-#: Listed-weight gap past which a bout is outside what the model has seen. UFC bouts are
-#: one division at most (catchweights, moves up); the trees flatten past that range, so a
-#: 50 lb gap scores about the same as a 15 lb one.
-SIZE_GAP_LBS = 20.0
 
 
 def _notes(red: pd.Series, blue: pd.Series, division: str) -> list[str]:
     """What the reader should know about how far this bout is from anything the model
     was trained on."""
+    # No size or division-change note: the bout is scored pound for pound.
     out = []
-    w = [float(f.get("weight_lbs", np.nan)) for f in (red, blue)]
-    if all(x == x for x in w) and abs(w[0] - w[1]) >= SIZE_GAP_LBS:
-        out.append("size_gap")
     for f in (red, blue):
-        prev = f.get("last_division")
-        if not isinstance(prev, str):
+        if not isinstance(f.get("last_division"), str):
             out.append("debut")
-        elif prev != division:
-            out.append("division_change")
         if float(f.get("days_since_last", 0) or 0) > 3 * 365:
             out.append("long_layoff")
     return sorted(set(out))

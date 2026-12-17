@@ -9979,3 +9979,27 @@ weighted avg       0.76      0.76      0.76       557
 2026-10-04 03:38:05,317 INFO [method_wf]   v2_wp fold 6/8
 2026-10-04 03:38:19,242 INFO [method_wf]   v2_wp fold 7/8
 2026-10-04 03:38:34,533 INFO [method_wf]   v2_wp fold 8/8
+2026-11-24 03:01:52,491 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:01:52,585 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:01:53,385 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:01:53,496 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:01:54,054 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:01:54,181 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:01:54,786 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:01:54,890 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:01:55,518 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:01:55,661 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:01:57,474 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:01:57,765 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:01:58,752 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:01:58,950 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:01:59,954 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:02:00,136 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:02:00,795 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:02:00,916 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:02:01,649 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:02:02,611 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:02:03,363 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:02:03,470 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:02:04,341 INFO [method_v2]   0 past fights use out-of-sample method predictions
+2026-11-24 03:02:04,528 INFO [method_v2]   0 past fights use out-of-sample method predictions

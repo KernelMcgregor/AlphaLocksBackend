@@ -1690,6 +1690,8 @@ def _upcoming_corner(fighter, recent_form: list | None = None) -> dict:
         "stance": fighter.stance,
         "height": fighter.height,
         "reach": fighter.reach,
+        "leg_reach": fighter.leg_reach,
+        "fighting_style": fighter.fighting_style,
         "trains_at": fighter.trains_at,
         "birthplace": fighter.birthplace,
         "wins": fighter.wins,
