@@ -403,6 +403,12 @@ def _load_data(db):
 
     rounds_by_fight = defaultdict(lambda: defaultdict(dict))
     for s in round_stats:
+        # Zero-filled rows past the finish, or on a bout not yet fought (a bad ufcstats
+        # parse), would be scored as drawn, inactive rounds and drag the division
+        # baselines down.
+        f = fight_map.get(s.fight_id, {})
+        if not f.get("method") or (f.get("finish_round") and s.round_number > f["finish_round"]):
+            continue
         rounds_by_fight[s.fight_id][s.round_number][s.fighter_id] = {
             "kd": s.kd,
             "sig_str_landed": s.sig_str_landed,

@@ -145,3 +145,55 @@ def test_rebuild_event_bonus_icons_with_hashed_names():
     bonuses = event_page_bonuses(BeautifulSoup(REBUILD_EVENT, "html.parser"))
     assert len(bonuses) == 13
     assert sorted(k for v in bonuses.values() for k in v) == ["fotn", "potn", "potn"]
+
+
+# ------------------------------------------------- phantom rounds
+# A booked bout's page shows a "Tale of the tape" table where the stats would be; its ~20
+# rows used to be parsed as rounds and left all-zero rows out to R23 after the event.
+
+UPCOMING_FIGHT = (FIX / "fight_rebuild_upcoming.html").read_text(encoding="utf-8")
+
+
+def test_upcoming_fight_page_yields_no_stats():
+    f = sc.scrape_fight_details(_serving(UPCOMING_FIGHT), "/fight-details/431a0be77adb1310")
+    assert f["red_name"] and f["blue_name"]
+    assert f["stats"] == []
+
+
+def test_completed_fight_has_no_rounds_past_finish():
+    f = sc.scrape_fight_details(_serving(REBUILD_FIGHT), "/fight-details/7de3df8199eafe71")
+    assert max(s["round_number"] for s in f["stats"]) == f["finish_round"]
+
+
+def test_upsert_fight_drops_rounds_the_page_no_longer_has():
+    import datetime as dt
+    from sqlalchemy import BigInteger, create_engine
+    from sqlalchemy.ext.compiler import compiles
+    from sqlalchemy.orm import sessionmaker
+    from app.database import Base
+    from app.models.ufc import UFCEvent, UFCFighter, UFCFightStats
+
+    @compiles(BigInteger, "sqlite")
+    def _bigint_sqlite(type_, compiler, **kw):  # SQLite only auto-numbers INTEGER PKs
+        return "INTEGER"
+
+    eng = create_engine("sqlite://")
+    Base.metadata.create_all(eng)
+    db = sessionmaker(bind=eng)()
+    db.add_all([UFCFighter(id=1, ufcstats_id="r", first_name="R", last_name="R"),
+                UFCFighter(id=2, ufcstats_id="b", first_name="B", last_name="B"),
+                UFCEvent(id=10, ufcstats_id="e", name="E", date=dt.date(2026, 10, 31))])
+    db.flush()
+
+    def bout(rounds, **kw):
+        return {"ufcstats_id": "f", "red_url": "/fighter-details/r", "blue_url": "/fighter-details/b",
+                "stats": [{"round_number": n, "corner": c, "sig_str_landed": 1}
+                          for n in rounds for c in ("red", "blue")], **kw}
+
+    fid = sc.upsert_fight(db, bout(range(24)), 10)
+    sc.upsert_fight(db, bout(range(2), method="KO/TKO", finish_round=1), 10)
+    got = sorted({r.round_number for r in db.query(UFCFightStats).filter_by(fight_id=fid)})
+    assert got == [0, 1]
+
+    sc.upsert_fight(db, bout([]), 10)  # a stats-less re-scrape leaves rows alone
+    assert db.query(UFCFightStats).filter_by(fight_id=fid).count() == 4

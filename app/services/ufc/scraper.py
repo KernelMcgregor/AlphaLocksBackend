@@ -551,6 +551,13 @@ def scrape_fight_details(scraper: Scraper, fight_url: str) -> dict | None:
 
     result["stats"] = []
 
+    # A bout that hasn't happened yet has no result, and its page carries a single
+    # "Tale of the tape" table (height, reach, SLpM, recent fights...) where the stats
+    # tables would be. Parsing that as stats wrote one all-zero "round" per row — out
+    # to R23 — and upsert_fight never deleted them once the real stats arrived.
+    if not result.get("method") or not result.get("finish_round"):
+        return result
+
     # Page has 4 tables:
     #   Table 0: Totals (1 row — fight totals for KD, SigStr, TotalStr, TD, SubAtt, Rev, Ctrl)
     #   Table 1: Per-round version of Table 0 (N rows, one per round)
@@ -626,6 +633,8 @@ def scrape_fight_details(scraper: Scraper, fight_url: str) -> dict | None:
         s_row = sig_rows[row_idx] if row_idx < len(sig_rows) else None
         if round_number > 0 and not _round_row_has_data(t_row, s_row):
             continue
+        if round_number > result["finish_round"]:
+            break
 
         for fighter_idx, corner in enumerate(["red", "blue"]):
             t = totals_rows[row_idx][fighter_idx] if row_idx < len(totals_rows) else {}
@@ -829,6 +838,15 @@ def upsert_fight(db: Session, fight_data: dict, event_db_id: int) -> int | None:
 
     # Upsert fight stats
     fighter_map = {"red": red_fighter, "blue": blue_fighter}
+    incoming = {(fighter_map[s["corner"]].id, s.get("round_number", 0))
+                for s in fight_data.get("stats", []) if s["corner"] in fighter_map}
+    if incoming:
+        # Rows the page no longer has (an earlier bad parse, a corrected round count)
+        # would otherwise live on beside the fresh ones.
+        for row in db.query(UFCFightStats).filter(UFCFightStats.fight_id == fight.id).all():
+            if (row.fighter_id, row.round_number) not in incoming:
+                db.delete(row)
+        db.flush()
     for stat_data in fight_data.get("stats", []):
         corner = stat_data["corner"]
         fighter = fighter_map.get(corner)
