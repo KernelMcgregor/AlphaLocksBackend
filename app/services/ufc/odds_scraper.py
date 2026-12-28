@@ -31,9 +31,20 @@ log = logging.getLogger("odds_scraper")
 API_BASE = "https://api.the-odds-api.com/v4"
 
 
+#: Generational suffixes, compared after punctuation is stripped ("Jr." -> "jr"). The Odds API
+#: bills "Steve Garcia Jr." where ufcstats has "Steve Garcia"; the suffix becomes the last token
+#: and the surname comparison fails. Shared with prediction_markets.common.
+_SUFFIXES = {"jr", "sr", "ii", "iii", "iv", "v"}
+
+
 def _normalize_name(name: str) -> str:
-    """Normalize fighter name for matching."""
-    return name.strip().lower().replace(".", "").replace("'", "").replace("-", " ")
+    """Normalize fighter name for matching (case, punctuation, generational suffixes)."""
+    cleaned = (name.strip().lower().replace(".", "").replace("'", "")
+               .replace("-", " ").replace(",", " "))
+    parts = cleaned.split()
+    # Keep at least one token so a name that is only a suffix is not emptied.
+    kept = [p for p in parts if p not in _SUFFIXES]
+    return " ".join(kept or parts)
 
 
 def _names_match(a: str, b: str) -> bool:
@@ -321,6 +332,7 @@ def run_live_odds_scrape():
     for odds_event in odds_events:
         home = odds_event.get("home_team", "")
         away = odds_event.get("away_team", "")
+        matched_event = False
 
         for fight_id, red_fid, blue_fid in fights_tuples:
             red_name = fighters.get(red_fid, "")
@@ -333,6 +345,7 @@ def run_live_odds_scrape():
             else:
                 continue
 
+            matched_event = True
             # Store odds from EVERY bookmaker
             for bm in odds_event.get("bookmakers", []):
                 if (fight_id, bm["title"]) in written:
@@ -402,6 +415,10 @@ def run_live_odds_scrape():
                 })
 
             break  # matched this odds_event, next
+
+        if not matched_event:
+            log.info(f"  Unmatched API event (no fight in DB): {home} vs {away} "
+                     f"[{odds_event.get('commence_time', '?')}]")
 
     db.commit()
     log.info(f"  Upserted {total_upserted} odds rows across all bookmakers")
