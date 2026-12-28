@@ -30,6 +30,8 @@ from app.schemas.ufc import (
     UFCSimilarFighterResponse,
 )
 
+from app.services.ufc.current_odds import current_moneylines  # noqa: E402
+
 router = APIRouter(prefix="/ufc", tags=["ufc"])
 
 
@@ -815,7 +817,7 @@ def _build_fight(db: Session, fight_id: int):
     # Add method prediction
     method_pred = db.query(UFCMethodPrediction).filter(UFCMethodPrediction.fight_id == fight_id).first()
     # Add odds (all bookmakers)
-    odds_rows = db.query(UFCFightOdds).filter(UFCFightOdds.fight_id == fight_id).all()
+    odds_rows = current_moneylines(db, [fight_id]).get(fight_id, [])
     # Add SHAP values
     shap_rows = db.query(UFCFightShapValue).filter(UFCFightShapValue.fight_id == fight_id).order_by(UFCFightShapValue.abs_value.desc()).all()
 
@@ -844,14 +846,15 @@ def _build_fight(db: Session, fight_id: int):
     } if pred else None
     result["method_prediction"] = _method_payload(method_pred) if method_pred else None
     result["odds"] = [{
-        "bookmaker": o.bookmaker,
-        "red_odds": o.red_odds,
-        "blue_odds": o.blue_odds,
+        "bookmaker": o["bookmaker"],
+        "red_odds": o["red_odds"],
+        "blue_odds": o["blue_odds"],
         # Vig-inclusive implied probabilities, as scraped. The frontend used to
         # re-derive these from the American odds; they are stored, so serve them.
-        "red_implied_prob": o.red_implied_prob,
-        "blue_implied_prob": o.blue_implied_prob,
-        "updated_at": o.updated_at.isoformat() if o.updated_at else None,
+        # Null for a price read from the line watcher or a direct book (not stored there).
+        "red_implied_prob": o["red_implied_prob"],
+        "blue_implied_prob": o["blue_implied_prob"],
+        "updated_at": o["updated_at"].isoformat() if o["updated_at"] else None,
     } for o in odds_rows]
     result["shap_values"] = [{
         "feature_name": s.feature_name,
@@ -1768,13 +1771,8 @@ def _build_upcoming(db: Session):
         ).all()
         method_pred_map = {mp.fight_id: mp for mp in method_preds}
 
-        odds_rows = db.query(UFCFightOdds).filter(
-            UFCFightOdds.fight_id.in_(fight_ids)
-        ).all()
-        # Group all bookmaker odds per fight
-        odds_map = {}
-        for o in odds_rows:
-            odds_map.setdefault(o.fight_id, []).append(o)
+        # Every source the picks price from, not just ufc_fight_odds — see current_odds.
+        odds_map = current_moneylines(db, fight_ids)
 
         # Exchange consensus for the whole card in one query — see consensus_probs_bulk.
         from app.services.ufc.prediction_markets.serving import consensus_probs_bulk
@@ -1790,10 +1788,10 @@ def _build_upcoming(db: Session):
                 "red_fighter": _upcoming_corner(f.red_fighter, form_map.get(f.red_fighter_id)),
                 "blue_fighter": _upcoming_corner(f.blue_fighter, form_map.get(f.blue_fighter_id)),
                 "odds": [{
-                    "bookmaker": o.bookmaker,
-                    "red_odds": o.red_odds,
-                    "blue_odds": o.blue_odds,
-                    "updated_at": o.updated_at.isoformat() if o.updated_at else None,
+                    "bookmaker": o["bookmaker"],
+                    "red_odds": o["red_odds"],
+                    "blue_odds": o["blue_odds"],
+                    "updated_at": o["updated_at"].isoformat() if o["updated_at"] else None,
                 } for o in fight_odds],
                 # Volume-weighted Kalshi/Polymarket price for the red corner. Namespaced apart
                 # from `odds` because it is a no-vig traded probability, not an American line.
