@@ -25,7 +25,7 @@ from app.models.ufc import (
 
 # Reused rather than re-implemented: these two are already the project's fighter-name matcher,
 # and a fourth copy of them (there are three) would be a fourth thing to keep in sync.
-from app.services.ufc.odds_scraper import _names_match, _normalize_name
+from app.services.ufc.odds_scraper import _SUFFIXES, _names_match, _normalize_name
 
 log = logging.getLogger("prediction_markets")
 
@@ -151,12 +151,6 @@ def _candidates(db, fight_date: date, window_days: int) -> list:
     return _candidate_cache[key]
 
 
-#: Generational suffixes. ufcstats records 'Sean King III' and 'Raul Rosas Jr.' where the
-#: prediction-market venues bill plain 'Sean King' -- and because the suffix becomes the last
-#: token, surname comparison ends up matching 'king' against 'iii' and fails.
-_SUFFIXES = {"jr", "jr.", "sr", "sr.", "ii", "iii", "iv", "v"}
-
-
 def _fold(text: str) -> str:
     """Normalise for comparison: case, punctuation, diacritics, and generational suffixes.
 
@@ -166,7 +160,7 @@ def _fold(text: str) -> str:
     * **Diacritics.** Polymarket writes 'Morgan Charrière', 'Édgar Cháirez', 'Joel Álvarez';
       ufcstats stores them unaccented. NFKD decomposition drops the combining marks so the two
       spellings compare equal.
-    * **Suffixes.** See `_SUFFIXES` above.
+    * **Suffixes.** See `odds_scraper._SUFFIXES`.
     """
     folded = unicodedata.normalize("NFKD", text or "")
     folded = "".join(c for c in folded if not unicodedata.combining(c))
